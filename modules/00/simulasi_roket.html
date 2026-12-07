@@ -1,0 +1,372 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+    <meta charset="UTF-8">
+    <title>Simulasi Gerak Vertikal Roket</title>
+</head>
+<body style="margin:20px;background:#eef3f9">
+    <!-- elemen induk aplikasi (pola 1-div) -->
+    <div id="cnt"></div>
+
+    <script>
+        const cnt = document.getElementById("cnt");
+
+// =====================================================
+// SIMULASI INTERAKTIF GERAK VERTIKAL ROKET
+// Massa berubah dan kerapatan udara bergantung ketinggian
+// Vanilla JavaScript, pola 1-div (elemen induk: cnt)
+// Model dan parameter: Campos & Gil (2018), Aerospace 5(3), 88
+// Metode numerik: Euler eksplisit
+// =====================================================
+
+(() => {
+    // -------------------------------------------------
+    // 1. PARAMETER MODEL (Ariane 5 ECA, Tabel 2 jurnal)
+    // -------------------------------------------------
+    const P = {
+        m0: 777000,      // massa awal (kg)
+        T: 1.555e7,      // gaya dorong efektif (N)
+        c: 2029,         // laju konsumsi massa (kg/s)
+        S: 37.6,         // luas penampang (m^2)
+        Cd: 0.15,        // koefisien hambat
+        rho0: 1.225,     // kerapatan udara permukaan (kg/m^3)
+        ell: 26000,      // skala ketinggian (m)
+        g: 9.81,         // percepatan gravitasi (m/s^2)
+        tEnd: 140        // waktu simulasi (s)
+    };
+
+    const SCENARIOS = [
+        { name: "A. Model lengkap",     drag: true,  rhoVar: true,  massVar: true,  color: "#2563eb" },
+        { name: "B. Tanpa hambatan",    drag: false, rhoVar: true,  massVar: true,  color: "#ea580c" },
+        { name: "C. Kerapatan konstan", drag: true,  rhoVar: false, massVar: true,  color: "#16a34a" },
+        { name: "D. Massa tetap",       drag: true,  rhoVar: true,  massVar: false, color: "#9333ea" }
+    ];
+
+    // -------------------------------------------------
+    // 2. MODEL FISIKA
+    // -------------------------------------------------
+    // massa roket m(t) = m0 - c t
+    function mass(t, opt) {
+        return opt.massVar ? P.m0 - P.c * t : P.m0;
+    }
+
+    // kerapatan udara rho(z) = rho0 exp(-z/ell)
+    function density(z, opt) {
+        return opt.rhoVar ? P.rho0 * Math.exp(-z / P.ell) : P.rho0;
+    }
+
+    // gaya hambat D = 1/2 rho Cd S v|v| (selalu melawan arah gerak)
+    function drag(z, v, opt) {
+        if (!opt.drag) return 0;
+        return 0.5 * density(z, opt) * P.Cd * P.S * v * Math.abs(v);
+    }
+
+    // percepatan a = (T - m g - D) / m
+    function acceleration(t, z, v, opt) {
+        const m = mass(t, opt);
+        return (P.T - m * P.g - drag(z, v, opt)) / m;
+    }
+
+    // -------------------------------------------------
+    // 3. METODE EULER
+    // -------------------------------------------------
+    // satu langkah Euler eksplisit
+    function eulerStep(state, dt, opt) {
+        const a = acceleration(state.t, state.z, state.v, opt);
+        return {
+            t: state.t + dt,
+            z: state.z + state.v * dt,   // z_{n+1} = z_n + v_n dt
+            v: state.v + a * dt          // v_{n+1} = v_n + a_n dt
+        };
+    }
+
+    // simulasi penuh 0..tEnd, menyimpan data setiap ~0,5 s
+    function simulate(opt, dt) {
+        let s = { t: 0, z: 0, v: 0 };
+        const n = Math.round(P.tEnd / dt);
+        const every = Math.max(1, Math.round(0.5 / dt));
+        const data = [{ ...s }];
+        for (let i = 1; i <= n; i++) {
+            s = eulerStep(s, dt, opt);
+            if (i % every === 0 || i === n) data.push({ ...s });
+        }
+        return { final: s, data };
+    }
+
+    // -------------------------------------------------
+    // 4. ANTARMUKA (semua elemen ditempel ke cnt)
+    // -------------------------------------------------
+    cnt.innerHTML = "";
+    cnt.style.fontFamily = "Arial, sans-serif";
+    cnt.style.maxWidth = "900px";
+    cnt.style.color = "#0f172a";
+
+    const el = (tag, css, text) => {
+        const e = document.createElement(tag);
+        if (css) e.style.cssText = css;
+        if (text !== undefined) e.textContent = text;
+        return e;
+    };
+
+    const title = el("h2", "margin:0 0 4px", "Simulasi Gerak Vertikal Roket");
+    const subtitle = el("div", "color:#475569;font-size:14px;margin-bottom:12px",
+        "Massa berubah dan kerapatan udara bergantung ketinggian · metode Euler · 0–140 s");
+    cnt.append(title, subtitle);
+
+    // baris kanvas: animasi + grafik z(t)
+    const row = el("div", "display:flex;gap:10px;flex-wrap:wrap");
+    const sky = el("canvas", "border:1px solid #cbd5e1;border-radius:6px;background:#f8fafc");
+    sky.width = 220; sky.height = 360;
+    const plotZ = el("canvas", "border:1px solid #cbd5e1;border-radius:6px;background:#fff");
+    plotZ.width = 640; plotZ.height = 360;
+    row.append(sky, plotZ);
+
+    const plotV = el("canvas", "border:1px solid #cbd5e1;border-radius:6px;background:#fff;margin-top:10px;display:block");
+    plotV.width = 870; plotV.height = 260;
+    cnt.append(row, plotV);
+
+    // nilai real-time
+    const info = el("div", "display:grid;grid-template-columns:repeat(4,1fr);gap:8px;margin:10px 0");
+    const box = label => {
+        const b = el("div", "background:#f1f5f9;border-radius:6px;padding:8px 10px;font-size:13px;color:#475569");
+        const val = el("div", "font-size:18px;font-weight:bold;color:#0f172a", "-");
+        b.append(el("div", "", label), val);
+        info.append(b);
+        return val;
+    };
+    const outT = box("Waktu t"), outZ = box("Ketinggian z"), outV = box("Kecepatan v"), outM = box("Massa m");
+    cnt.append(info);
+
+    // kontrol
+    const ctl = el("div", "display:flex;flex-wrap:wrap;gap:16px;align-items:center;font-size:14px;margin-bottom:8px");
+    const check = (label, on) => {
+        const lab = el("label", "display:flex;gap:6px;align-items:center");
+        const cb = el("input"); cb.type = "checkbox"; cb.checked = on;
+        lab.append(cb, document.createTextNode(label));
+        ctl.append(lab);
+        return cb;
+    };
+    const cbDrag = check("Hambatan udara aktif", true);
+    const cbRho = check("Kerapatan berubah terhadap z", true);
+    const cbMass = check("Massa berubah", true);
+
+    const dtLab = el("label", "display:flex;gap:6px;align-items:center", "Δt ");
+    const dtSel = el("select");
+    [["1", "1 s"], ["0.1", "0,1 s"], ["0.01", "0,01 s"]].forEach(([v, t]) => {
+        const o = el("option", "", t); o.value = v; dtSel.append(o);
+    });
+    dtSel.value = "0.01";
+    dtLab.append(dtSel);
+    ctl.append(dtLab);
+    cnt.append(ctl);
+
+    const btnRow = el("div", "display:flex;gap:8px;margin-bottom:16px");
+    const btn = (text, bg) => {
+        const b = el("button", `padding:8px 18px;border:0;border-radius:6px;color:#fff;background:${bg};cursor:pointer;font-size:14px`, text);
+        btnRow.append(b);
+        return b;
+    };
+    const btnStart = btn("Start", "#2563eb");
+    const btnReset = btn("Reset", "#475569");
+    cnt.append(btnRow);
+
+    // tabel perbandingan skenario
+    cnt.append(el("h3", "margin:12px 0 6px", "Tabel perbandingan skenario (Δt = 0,01 s)"));
+    const btnScen = btn("Hitung 4 skenario", "#0f766e");
+    cnt.append(btnScen);
+    const tblScen = el("table", "border-collapse:collapse;width:100%;font-size:14px;margin:8px 0 16px");
+    cnt.append(tblScen);
+
+    // tabel evaluasi dt
+    cnt.append(el("h3", "margin:12px 0 6px", "Evaluasi Δt (skenario A)"));
+    const btnDt = btn("Evaluasi Δt", "#0f766e");
+    cnt.append(btnDt);
+    const tblDt = el("table", "border-collapse:collapse;width:100%;font-size:14px;margin:8px 0");
+    cnt.append(tblDt);
+    cnt.append(el("div", "font-size:12px;color:#64748b", "Galat dihitung terhadap solusi acuan Euler dengan Δt = 0,0005 s."));
+
+    // -------------------------------------------------
+    // 5. UTILITAS GAMBAR
+    // -------------------------------------------------
+    const fmt = (x, d) => x.toLocaleString("id-ID", { minimumFractionDigits: d, maximumFractionDigits: d });
+
+    function drawTable(table, header, rows) {
+        const cell = (tag, text, left) => {
+            const c = el(tag, `padding:6px 8px;border-bottom:1px solid #e2e8f0;text-align:${left ? "left" : "right"}`, text);
+            if (tag === "th") c.style.background = "#0b2545", c.style.color = "#fff";
+            return c;
+        };
+        table.innerHTML = "";
+        const tr = el("tr");
+        header.forEach((h, i) => tr.append(cell("th", h, i === 0)));
+        table.append(tr);
+        rows.forEach(r => {
+            const row = el("tr");
+            r.forEach((v, i) => row.append(cell("td", v, i === 0)));
+            table.append(row);
+        });
+    }
+
+    // grafik garis generik: series = [{data:[[x,y]...], color, width}]
+    function drawChart(canvas, opts, series) {
+        const ctx = canvas.getContext("2d");
+        const W = canvas.width, H = canvas.height;
+        const L = 60, R = 20, Tp = 34, B = 42;
+        const X = x => L + (x / opts.xMax) * (W - L - R);
+        const Y = y => H - B - (y / opts.yMax) * (H - B - Tp);
+        ctx.clearRect(0, 0, W, H);
+        ctx.font = "13px Arial";
+        ctx.fillStyle = "#0f172a";
+        ctx.fillText(opts.title, L, 20);
+        ctx.font = "12px Arial";
+        for (let y = 0; y <= opts.yMax + 1e-9; y += opts.yStep) {
+            ctx.strokeStyle = "#e2e8f0"; ctx.beginPath();
+            ctx.moveTo(L, Y(y)); ctx.lineTo(W - R, Y(y)); ctx.stroke();
+            ctx.fillStyle = "#475569"; ctx.textAlign = "right";
+            ctx.fillText(fmt(y, 0), L - 6, Y(y) + 4);
+        }
+        ctx.textAlign = "center";
+        for (let x = 0; x <= opts.xMax; x += opts.xStep) ctx.fillText(x, X(x), H - B + 16);
+        ctx.fillText("waktu (s)", L + (W - L - R) / 2, H - 6);
+        ctx.save(); ctx.translate(16, Tp + (H - B - Tp) / 2); ctx.rotate(-Math.PI / 2);
+        ctx.fillText(opts.yLabel, 0, 0); ctx.restore();
+        ctx.textAlign = "left";
+        ctx.strokeStyle = "#475569";
+        ctx.beginPath(); ctx.moveTo(L, Tp); ctx.lineTo(L, H - B); ctx.lineTo(W - R, H - B); ctx.stroke();
+        series.forEach(s => {
+            if (s.data.length < 2) return;
+            ctx.strokeStyle = s.color; ctx.lineWidth = s.width || 2;
+            ctx.beginPath();
+            s.data.forEach((p, i) => i ? ctx.lineTo(X(p[0]), Y(p[1])) : ctx.moveTo(X(p[0]), Y(p[1])));
+            ctx.stroke();
+            ctx.lineWidth = 1;
+        });
+    }
+
+    function drawSky(z, flame) {
+        const ctx = sky.getContext("2d");
+        const W = sky.width, H = sky.height, zMax = 140000;
+        const Y = h => H - 30 - (h / zMax) * (H - 60);
+        // langit makin gelap ke atas
+        const grd = ctx.createLinearGradient(0, H, 0, 0);
+        grd.addColorStop(0, "#bfdbfe"); grd.addColorStop(1, "#0b2545");
+        ctx.fillStyle = grd; ctx.fillRect(0, 0, W, H);
+        ctx.fillStyle = "#16a34a"; ctx.fillRect(0, H - 30, W, 30);
+        ctx.font = "11px Arial";
+        for (let k = 0; k <= 140; k += 35) {
+            ctx.strokeStyle = "rgba(255,255,255,0.35)"; ctx.beginPath();
+            ctx.moveTo(40, Y(k * 1000)); ctx.lineTo(W, Y(k * 1000)); ctx.stroke();
+            ctx.fillStyle = "#fff"; ctx.fillText(k + " km", 4, Y(k * 1000) + 4);
+        }
+        const cx = 130, yb = Y(Math.min(z, zMax));
+        if (flame) {
+            ctx.fillStyle = "#f97316"; ctx.beginPath();
+            ctx.moveTo(cx - 7, yb); ctx.lineTo(cx + 7, yb); ctx.lineTo(cx, yb + 20 + Math.random() * 8); ctx.fill();
+            ctx.fillStyle = "#facc15"; ctx.beginPath();
+            ctx.moveTo(cx - 4, yb); ctx.lineTo(cx + 4, yb); ctx.lineTo(cx, yb + 11); ctx.fill();
+        }
+        ctx.fillStyle = "#f8fafc"; ctx.strokeStyle = "#334155";
+        ctx.fillRect(cx - 7, yb - 36, 14, 36); ctx.strokeRect(cx - 7, yb - 36, 14, 36);
+        ctx.fillStyle = "#2563eb"; ctx.beginPath();
+        ctx.moveTo(cx - 7, yb - 36); ctx.lineTo(cx + 7, yb - 36); ctx.lineTo(cx, yb - 52); ctx.fill();
+        ctx.fillStyle = "#64748b";
+        ctx.beginPath(); ctx.moveTo(cx - 7, yb); ctx.lineTo(cx - 14, yb + 4); ctx.lineTo(cx - 7, yb - 12); ctx.fill();
+        ctx.beginPath(); ctx.moveTo(cx + 7, yb); ctx.lineTo(cx + 14, yb + 4); ctx.lineTo(cx + 7, yb - 12); ctx.fill();
+    }
+
+    // -------------------------------------------------
+    // 6. ANIMASI
+    // -------------------------------------------------
+    let state, history, oldRuns = [], running = false, animId = null;
+    const options = () => ({ drag: cbDrag.checked, rhoVar: cbRho.checked, massVar: cbMass.checked });
+
+    function render() {
+        const opt = options();
+        drawSky(state.z, running);
+        const old = oldRuns.map(h => ({ color: "#cbd5e1", width: 1.5, data: h }));
+        drawChart(plotZ, { title: "Ketinggian terhadap waktu", yLabel: "ketinggian (km)", xMax: 140, xStep: 20, yMax: 140, yStep: 20 },
+            [...old.map(s => ({ ...s, data: s.data.map(p => [p.t, p.z / 1000]) })),
+             { color: "#2563eb", width: 2.5, data: history.map(p => [p.t, p.z / 1000]) }]);
+        drawChart(plotV, { title: "Kecepatan terhadap waktu", yLabel: "kecepatan (m/s)", xMax: 140, xStep: 20, yMax: 2400, yStep: 400 },
+            [...old.map(s => ({ ...s, data: s.data.map(p => [p.t, p.v]) })),
+             { color: "#ea580c", width: 2.5, data: history.map(p => [p.t, p.v]) }]);
+        outT.textContent = fmt(state.t, 1) + " s";
+        outZ.textContent = fmt(state.z / 1000, 2) + " km";
+        outV.textContent = fmt(state.v, 1) + " m/s";
+        outM.textContent = fmt(mass(state.t, opt), 0) + " kg";
+    }
+
+    function reset() {
+        running = false;
+        if (animId) cancelAnimationFrame(animId);
+        btnStart.textContent = "Start";
+        state = { t: 0, z: 0, v: 0 };
+        history = [{ ...state }];
+        render();
+    }
+
+    function loop() {
+        if (!running) return;
+        const dt = parseFloat(dtSel.value);
+        const opt = options();
+        const simPerFrame = P.tEnd / (12 * 60);   // 140 s simulasi ≈ 12 s animasi
+        let advanced = 0;
+        while (advanced < simPerFrame - 1e-9 && state.t < P.tEnd - 1e-9) {
+            state = eulerStep(state, dt, opt);
+            advanced += dt;
+        }
+        history.push({ ...state });
+        if (state.t >= P.tEnd - 1e-9) {
+            running = false;
+            btnStart.textContent = "Start";
+            oldRuns.push(history.slice());
+            if (oldRuns.length > 3) oldRuns.shift();
+            render();
+            return;
+        }
+        render();
+        animId = requestAnimationFrame(loop);
+    }
+
+    btnStart.addEventListener("click", () => {
+        if (state.t >= P.tEnd - 1e-9) reset();
+        running = !running;
+        btnStart.textContent = running ? "Stop" : "Start";
+        if (running) animId = requestAnimationFrame(loop);
+        else render();
+    });
+
+    btnReset.addEventListener("click", () => { oldRuns = []; reset(); });
+    [cbDrag, cbRho, cbMass, dtSel].forEach(c => c.addEventListener("change", () => { if (!running) reset(); }));
+
+    // -------------------------------------------------
+    // 7. TABEL SKENARIO DAN EVALUASI DT
+    // -------------------------------------------------
+    btnScen.addEventListener("click", () => {
+        const rows = SCENARIOS.map(sc => {
+            const r = simulate(sc, 0.01).final;
+            return [sc.name, fmt(r.z / 1000, 1) + " km", fmt(r.v, 0) + " m/s"];
+        });
+        drawTable(tblScen, ["Skenario", "z (140 s)", "v (140 s)"], rows);
+    });
+
+    btnDt.addEventListener("click", () => {
+        const opt = SCENARIOS[0];
+        const ref = simulate(opt, 0.0005).final.z;
+        const rows = [1, 0.1, 0.01].map(dt => {
+            const z = simulate(opt, dt).final.z;
+            return [fmt(dt, dt < 0.1 ? 2 : 1) + " s", fmt(Math.round(P.tEnd / dt), 0),
+                    fmt(z / 1000, 3) + " km", fmt(Math.abs(z - ref) / ref * 100, 3) + " %"];
+        });
+        drawTable(tblDt, ["Δt", "Jumlah langkah", "z (140 s)", "Galat"], rows);
+    });
+
+    // -------------------------------------------------
+    // 8. MULAI
+    // -------------------------------------------------
+    reset();
+})();
+
+    </script>
+</body>
+</html>
